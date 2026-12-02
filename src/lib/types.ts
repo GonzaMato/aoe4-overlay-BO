@@ -113,6 +113,10 @@ export interface Settings {
 	ocr: { enabled: boolean; source: 'workers' | null; x: number; y: number; width: number; height: number; idleRegion: { x: number; y: number; width: number; height: number } | null };
 }
 
+export type OverlaySettingsPatch = Partial<Pick<Settings, 'compact' | 'activeBuildId' | 'position'>> & {
+	profilePosition?: { key: string; position: Settings['position'] };
+};
+
 export interface Arrival { stepId: string; index: number; action: string; target: number | null; elapsed: number; }
 export interface Practice { id: string; buildId: string; buildName: string; startedAt: number; finishedAt: number | null; arrivals: Arrival[]; }
 

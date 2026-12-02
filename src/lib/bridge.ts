@@ -27,7 +27,7 @@ import { eventToHotkey } from './hotkeys';
 import type { AppData, Corner, Settings } from './types';
 import { uid } from './util';
 import type { Rectangle } from './region';
-import type { GameGeometry, GameInspection, SetupProfile } from './setup';
+import type { GameGeometry, GameInspection, HudProbe, SetupProfile } from './setup';
 import type { HudShortageDisplay } from './hud-shortages';
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -166,7 +166,7 @@ export const gameActive = () => isTauri ? invoke<boolean>('is_game_active') : Pr
 export const nativeDiagnostic = () => isTauri ? invoke<import('./diagnostics').NativeDiagnostic>('ocr_diagnostic') : Promise.resolve(null);
 export const openReleases = () => isTauri ? invoke<void>('open_releases') : Promise.resolve(window.open('https://github.com/GonzaMato/aoe4-overlay-BO/releases','_blank','noopener,noreferrer'));
 export const gameGeometry = () => isTauri ? invoke<GameGeometry | null>('game_geometry') : Promise.resolve(null);
-export const probeGameHud = () => invoke<boolean | null>('probe_game_hud');
+export const probeGameHud = () => invoke<HudProbe | null>('probe_game_hud');
 export const inspectGame = (expected:GameGeometry, hint:SetupProfile|null, exclude:Rectangle|null) => invoke<GameInspection>('inspect_game',{expected,hint,exclude});
 export const publishHudShortages = (display: HudShortageDisplay | null) =>
 	isTauri ? emitTo('hud-shortages', 'hud-shortages', display) : Promise.resolve();

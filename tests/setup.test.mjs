@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { profileKey, relativeRect, absoluteRect, validProfile, parseGameTime, localCivilization, chooseBuild, ClockTracker } from '../src/lib/setup.ts';
+import { profileKey, relativeRect, absoluteRect, overlayPlacement, relativeOverlayPosition, setDesktopOverlayPosition, validProfile, parseGameTime, localCivilization, chooseBuild, ClockTracker } from '../src/lib/setup.ts';
 import { defaultData, normalize } from '../src/lib/defaults.ts';
 import { exportBackup, importBackup } from '../src/lib/imports.ts';
 
@@ -12,6 +12,38 @@ test('profiles follow game client coordinates and separate resolution and DPI', 
   assert.equal(profileKey(geometry),profileKey({...geometry,x:0,y:0}));
   assert.notEqual(profileKey(geometry),profileKey({...geometry,dpi:96}));
   assert.notEqual(profileKey(geometry),profileKey({...geometry,width:2560}));
+});
+test('overlay placement uses a saved desktop position when the game profile has no position', () => {
+  const saved = { x: -1880, y: 180 };
+  assert.deepEqual(overlayPlacement(geometry, saved, null), { area: geometry, position: saved });
+  assert.deepEqual(overlayPlacement(geometry, saved, { x: 64, y: 80 }), {
+    area: geometry, position: { x: -1856, y: 180 }
+  });
+});
+test('overlay placement preserves a different monitor and uses the game for the default corner', () => {
+  const anotherMonitor = { x: 40, y: 80 };
+  assert.equal(relativeOverlayPosition(anotherMonitor, geometry), null);
+  assert.deepEqual(relativeOverlayPosition({ x: -1880, y: 180 }, geometry), { x: 40, y: 80 });
+  assert.deepEqual(overlayPlacement(geometry, anotherMonitor, null), { area: null, position: anotherMonitor });
+  assert.deepEqual(overlayPlacement(geometry, null, null), { area: geometry, position: null });
+});
+test('a desktop position chosen before detection takes precedence over old profile positions', () => {
+  const settings = defaultData().settings;
+  const workers = { x: 190, y: 900, width: 50, height: 160 };
+  const profile = { key: profileKey(geometry), width: 1920, height: 1080, workers,
+    idle: { x: 190, y: 840, width: 50, height: 40 }, clock: null, position: { x: 64, y: 80 } };
+  settings.setup.profiles = [profile];
+
+  setDesktopOverlayPosition(settings, { x: 40, y: 80 });
+  assert.deepEqual(overlayPlacement(geometry, settings.position, settings.setup.profiles[0].position), {
+    area: null, position: { x: 40, y: 80 }
+  });
+
+  setDesktopOverlayPosition(settings, null);
+  assert.deepEqual(overlayPlacement(geometry, settings.position, settings.setup.profiles[0].position), {
+    area: geometry, position: null
+  });
+  assert.deepEqual(settings.setup.profiles[0].workers, workers);
 });
 test('profiles reject clipped and incomplete regions before capture', () => {
   const p={key:profileKey(geometry),width:1920,height:1080,workers:{x:190,y:900,width:50,height:160},idle:{x:190,y:840,width:50,height:40},clock:null,position:null};
