@@ -137,6 +137,7 @@ pub fn run() {
             desktop::open_releases,
             desktop::read_workers,
             setup::game_geometry,
+            setup::probe_game_hud,
             setup::inspect_game,
             startup::startup_enabled,
             startup::set_startup_enabled,

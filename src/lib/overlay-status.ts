@@ -18,10 +18,10 @@ export function overlayReadingView(sample: OverlaySample, enabled: boolean, now:
  };
 }
 /** `live`: AoE4 is in the foreground and the overlay is not being edited. The timer is not required. */
-export interface AutomationContext { enabled:boolean; confirmed:boolean; live:boolean; hasReading:boolean; finalTask:boolean }
+export interface AutomationContext { enabled:boolean; confirmed:boolean; live:boolean; hasReading:boolean; finalTask:boolean; manualAdvance?:boolean }
 export function advancementStatus(rule:ResolvedRule, context:AutomationContext, nextKey:string, language:Language) {
  const pick=(es:string,en:string)=>language==='es'?es:en;
- if(rule.kind==='manual'||context.finalTask)return {
+ if(rule.kind==='manual'||context.finalTask||context.manualAdvance)return {
   kind:'manual',label:pick('Manual','Manual'),
   detail:context.finalTask?pick(`${nextKey} para terminar el build`,`${nextKey} to finish the build`):pick(`${nextKey} al completar la tarea`,`${nextKey} when the task is done`)
  };

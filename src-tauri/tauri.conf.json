@@ -34,6 +34,22 @@
         "resizable": false,
         "focus": false,
         "focusable": false
+      },
+      {
+        "label": "hud-shortages",
+        "title": "AoE4 Overlay",
+        "url": "hud-shortages",
+        "width": 116,
+        "height": 208,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "focus": false,
+        "focusable": false,
+        "visible": false
       }
     ],
     "security": {

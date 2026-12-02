@@ -31,3 +31,9 @@ test('task cue distinguishes manual, automatic, blocked automation and manual co
  assert.match(advancementStatus(rule,{...context,finalTask:true},'N','en').detail,/finish/);
  assert.equal(advancementStatus(rule,context,'AvPág','es').label,'Automático');
 });
+
+test('manual advancement can use live worker counts without reporting that OCR is off',()=>{
+ const rule={kind:'resources',minimum:{gold:5}};
+ const status=advancementStatus(rule,{...context,enabled:false,manualAdvance:true},'PgDn','en');
+ assert.deepEqual(status,{kind:'manual',label:'Manual',detail:'PgDn when the task is done'});
+});

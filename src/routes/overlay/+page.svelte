@@ -11,20 +11,24 @@
  import { bindHotkeys, isTauri, keepAlive, loadData, makeClickThrough, on, onDataChanged, placeOverlay, send, unbindHotkeys, gameActive, onGameFocus, onGameReopened, onRegionSelecting, setEditing, dragOverlay, overlayPosition, onNativeEdit, readWorkers } from '#lib/bridge.ts';
  import { clampIndex, indexForPop } from '#lib/steps.ts';
  import { PracticeClock, newPractice, recordArrival } from '#lib/practice.ts';
- import { VillagerTotalGate } from '#lib/ocr.ts';
+ import { parseWorkerRows, VillagerTotalGate } from '#lib/ocr.ts';
  import { AdvanceGate, advanceLabel, type Reading } from '#lib/advance.ts';
  import { taskRule, taskCount, moveTask, isLastTask, reconcileCursor } from '#lib/subtasks.ts';
  import type { AppData, HotkeyAction, Practice } from '#lib/types.ts';
- import { gameGeometry, inspectGame, overlayBounds } from '#lib/bridge.ts';
+ import { gameGeometry, probeGameHud, inspectGame, overlayBounds, publishHudShortages } from '#lib/bridge.ts';
+ import { hudShortageDisplay, type HudWorkerSample } from '#lib/hud-shortages.ts';
  import { SetupController } from '#lib/setup-controller.ts';
+ import { MatchVisibility } from '#lib/match-visibility.ts';
  import { automaticAllowed, CounterCalibration } from '#lib/onboarding.ts';
- import { profileKey, clockCandidate, readMatchLoading, chooseBuild, validProfile, type GameGeometry, type SetupStatus, type SetupProfile } from '#lib/setup.ts';
+ import { absoluteRect, geometryKey, profileKey, clockCandidate, readMatchLoading, chooseBuild, validProfile, type GameGeometry, type SetupStatus, type SetupProfile } from '#lib/setup.ts';
 
  let data = $state<AppData | null>(null);
  let stepIndex = $state(0);
  let subtaskIndex = $state(0);
  let visible = $state(true);
  let active = $state(!isTauri);
+ const matchVisibility = new MatchVisibility();
+ let matchVisible = $state(!isTauri);
  let editing = $state(false);
  let suspended = $state(false);
  let selecting = $state(false);
@@ -35,6 +39,8 @@
  let root = $state<HTMLDivElement>();
  let elapsed = $state<number | null>(null);
  let liveSample = $state<OverlaySample>(emptyOverlaySample());
+ let hudWorkerSample = $state.raw<HudWorkerSample | null>(null);
+ let lastHudDisplay = '';
  let displayNow = $state(Date.now());
  let clockRunning = $state(false);
  let practice: Practice | null = null;
@@ -50,7 +56,7 @@
  let game = $state<GameGeometry | null>(null);
  let setupStatus = $state<SetupStatus>({message:$t("Esperando AoE4", "Waiting for AoE4"),profile:$t("Sin perfil", "No profile"),counters:$t("Pendientes", "Pending"),civilization:$t("Elegí tu build o indicá tu nombre de jugador", "Choose a build or enter your player name"),clock:$t("Esperando reloj visible", "Waiting for a visible game timer"),manualClock:false,geometry:null});
  const calibration = new CounterCalibration();
- let setupBusy=false, pendingCiv:string|null=null;
+ let matchCheckBusy=false, pendingCiv:string|null=null;
  let sessionLocked=false;
  let forceDetection=false;
  let lastRoster='';
@@ -65,7 +71,15 @@
  // Screen reading alone (civilization, clock) shows no counters; only villager advancement does.
  const trackingEnabled=$derived(!!((settings?.setup.enabled&&settings.setup.autoAdvance)||settings?.ocr.enabled));
  const readingView=$derived(overlayReadingView(liveSample,trackingEnabled,displayNow));
- const automation=$derived({enabled:trackingEnabled,confirmed:!!settings&&automaticAllowed(settings.onboarding),live:active&&!editing&&!pickerOpen,hasReading:!!readingView.reading,finalTask:atEnd});
+ const hudRule = $derived(build?.steps[index] ? taskRule(build.steps[index], taskIndex, build.steps[index - 1]) : null);
+ const liveVisible = $derived(active && matchVisible && visible);
+ const overlayShown = $derived(!selecting && !pickerOpen && (liveVisible || editing || preview));
+ const hudDisplay = $derived(hudShortageDisplay(hudWorkerSample, hudRule, displayNow,
+   !!settings?.showHudShortages && (settings.setup.enabled || settings.ocr.enabled) &&
+   liveVisible && !editing && !selecting && !pickerOpen && !preview && !celebration,
+   settings?.language ?? 'en'));
+ const automation=$derived({enabled:trackingEnabled,confirmed:!!settings&&automaticAllowed(settings.onboarding),live:active&&!editing&&!pickerOpen,hasReading:!!readingView.reading,finalTask:atEnd,
+   manualAdvance:!!settings?.showHudShortages && settings.setup.enabled && !settings.setup.autoAdvance});
  const hotkeyKey = $derived(settings ? JSON.stringify(settings.hotkeys) : '');
 
  function report() {
@@ -209,7 +223,14 @@
    resetClock() { finish(); start(); },
    finishPractice() {if(atEnd)completeBuild();else finish();},
    editPosition() { void edit(); },
-   toggleVisible() { dismissCelebration();visible = !visible;preview=false; },
+   toggleVisible() {
+     dismissCelebration();
+     if (isTauri) {
+       matchVisible = matchVisibility.toggle(visible);
+       visible = true;
+     } else visible = !visible;
+     preview = false;
+   },
    toggleCompact() { if (data) { data.settings.compact = !data.settings.compact; persist({ compact: data.settings.compact }); } },
    cycleBuild() {
      if (!data || !build) return;
@@ -232,7 +253,9 @@
    actions[name]?.();
  }
  function suspendSetup() {
+   matchVisibility.interrupt();
    liveSample=emptyOverlaySample();
+   hudWorkerSample=null;
    setup.suspend();invalidateOcr();calibration.interrupt();
    if(settings?.setup.enabled && !setup.clock.manual)clock.pause();
  }
@@ -260,13 +283,14 @@
    data.settings.setup.profiles=[...data.settings.setup.profiles.filter(p=>p.key!==profile.key),profile].slice(-24);
    void send('setup-profile',profile);
  }
- function consumeRows(rows:string[], canAdvance:boolean) {
+ function consumeRows(rows:string[], canAdvance:boolean, hud: Omit<HudWorkerSample, 'counts'> | null) {
    const confirmed=!!settings && automaticAllowed(settings.onboarding);
    const switchedOff=!canAdvance;
    canAdvance = canAdvance && confirmed;
    prepareAdvance();
    setupStatus.condition=advance?.rule.kind??'none';
    displayNow=Date.now();liveSample=observeOverlaySample(liveSample,rows,displayNow);
+   hudWorkerSample = hud ? { ...hud, counts: parseWorkerRows(rows.slice(0, 4)) } : null;
    const reading=liveSample.reading,result=advance?.read(canAdvance?reading:null);
    const condition=advance?advanceLabel(advance.rule):$t("Elegí un build", "Choose a build");
    const status=settings?.onboarding==='detecting'?$t("Compará los cinco contadores y confirmá en Inicio (Alt+Tab)", "Compare the five counters and confirm in Home (Alt+Tab)"):advance?.rule.kind==='manual'?condition:switchedOff?$t("Avance con teclas", "Advance with hotkeys"):!canAdvance?$t("Confirmá los contadores en Inicio", "Confirm the counters in Home"):result?.message??condition;
@@ -281,23 +305,54 @@
    void send('ocr-status',ocrMessage);
    return reading;
  }
+ function observeMatchHud(hud: boolean) {
+   const wasInMatch = matchVisibility.inMatch;
+   matchVisible = matchVisibility.observe(hud);
+   if (wasInMatch !== matchVisibility.inMatch) {
+     dismissCelebration(true);
+     if (matchVisibility.inMatch) {
+       visible = true;
+       preview = false;
+     }
+   }
+ }
+ async function checkMatch() {
+   if (!isTauri || !settings || !active || editing || selecting || pickerOpen || matchCheckBusy) return;
+   matchCheckBusy = true;
+   try {
+     if (settings.setup.enabled) {
+       await autoSetup();
+     } else {
+       const token = setup.token();
+       const hud = await probeGameHud();
+       if (token === setup.token() && hud !== null) observeMatchHud(hud);
+     }
+   } catch {
+     // An interrupted capture isn't evidence that the HUD disappeared.
+   } finally {
+     matchCheckBusy = false;
+   }
+ }
  async function autoSetup() {
-   if(!settings?.setup.enabled || !active || editing || selecting || pickerOpen || setupBusy || !data)return;
-   setupBusy=true;
+   if (!data) return;
    const initial=setup.token();let requestToken=initial;
    try {
      const geometry=await gameGeometry();
      if(initial!==setup.token() || !settings?.setup.enabled || !active || editing || selecting)return;
      if(!geometry) {suspendSetup();setupStatus.message=$t("No encuentro AoE4 en primer plano", "AoE4 is not in the foreground");return;}
-     if(setup.geometry(geometry)) {invalidateOcr();calibration.reset();game=geometry;}
+     if(setup.geometry(geometry)) {hudWorkerSample=null;invalidateOcr();calibration.reset();game=geometry;}
      setupStatus.geometry=geometry;setupStatus.profile=`${geometry.width} × ${geometry.height} · ${geometry.dpi/96*100}% · ${geometry.monitor}`;
      const token=setup.token(), hint=data.settings.setup.profiles.find(p=>p.key===profileKey(geometry))??null;
      requestToken=token;
-     const result=await inspectGame(geometry,forceDetection?null:hint,await overlayBounds());
+     const guide = overlayShown ? await overlayBounds() : null, capturedAt = Date.now();
+     const result=await inspectGame(geometry,forceDetection?null:hint,guide);
      if(!setup.current(token,result.geometry) || !active || editing || selecting || !settings?.setup.enabled)return;
+     observeMatchHud(result.hud);
+     if (result.readError) throw new Error(result.readError);
      if(setup.observeLobby(result.lines)){pendingCiv=null;calibration.reset();}
      if(!result.hud) {
        liveSample=observeOverlaySample(liveSample,[],Date.now());
+       hudWorkerSample=null;
        calibration.interrupt();
        if(!setup.clock.manual)clock.pause();invalidateOcr();setup.clock.suspend();
        const civList=[...new Set([...settings.civs,...data.builds.map(b=>b.civ)])];
@@ -341,7 +396,10 @@
      } else if(!setup.clock.manual)clock.pause();
      setupStatus.clock=setup.clock.manual?$t("Control manual", "Manual control"):time?$t("Sincronizado con el juego", "Synced with game"):candidate?$t("Confirmando reloj", "Confirming timer"):$t("No pude leer el reloj; podés iniciarlo manualmente", "Could not read the timer; you can start it manually");
      // A recognized HUD is enough: villager goals advance with or without a running timer.
-     const reading=consumeRows(result.rows,settings.setup.autoAdvance);
+     const hud = settings.showHudShortages && result.workers ? {
+       workers: absoluteRect(result.workers, result.geometry), geometry: result.geometry, guide, capturedAt
+     } : null;
+     const reading=consumeRows(result.rows,settings.setup.autoAdvance,hud);
      setupStatus.counters=reading?$t(`${reading.total} aldeanos · incluye ${reading.idle} inactivos`, `${reading.total} villagers · including ${reading.idle} idle`):$t("Lectura incompleta: corregí las regiones", "Incomplete reading: adjust the regions");
      const sample=reading?calibration.observe(reading,JSON.stringify([result.workers,result.idle])):null;
      if(!sample)calibration.interrupt();
@@ -354,10 +412,11 @@
    } catch(e) {
      if(requestToken!==setup.token())return;
      liveSample=observeOverlaySample(liveSample,[],Date.now());
+     hudWorkerSample=null;
      calibration.interrupt();
      if(settings?.setup.enabled && active && !editing && !selecting) {setupStatus.message=String(e);setupStatus.counters=$t("Lectura pendiente", "Reading pending");}
      if(!setup.clock.manual)clock.pause();setup.clock.suspend();invalidateOcr();
-   } finally {setupBusy=false;report();}
+   } finally {report();}
  }
  function selectAutoBuild(civ:string) {
    if(!data || setup.buildManual)return;
@@ -373,20 +432,41 @@
    if (!settings?.ocr.enabled || settings.ocr.source !== 'workers' || !settings.ocr.idleRegion || !active || editing || selecting || pickerOpen || !build || ocrBusy) return;
    ocrBusy = true;
    const generation = gate.generation, buildId = build.id, previousIndex = index;
+   const workers = settings.ocr;
    try {
-     const rows = await readWorkers(settings.ocr);
+     const geometry = settings.showHudShortages ? await gameGeometry().catch(() => null) : null;
+     const guide = geometry ? await overlayBounds().catch(() => null) : null;
+     const capturedAt = Date.now();
+     const rows = await readWorkers(workers);
+     const current = geometry ? await gameGeometry().catch(() => null) : null;
      if (!gate.isCurrent(generation) || !active || editing || selecting || build?.id !== buildId || index !== previousIndex) return;
-     consumeRows(rows,true);
-   } catch (e) { liveSample=observeOverlaySample(liveSample,[],Date.now());invalidateOcr(); ocrMessage = String(e); }
+     const hud = geometry && current && geometryKey(geometry) === geometryKey(current) ? { workers, geometry, guide, capturedAt } : null;
+     consumeRows(rows,true,hud);
+   } catch (e) {
+     if (!gate.isCurrent(generation)) return;
+     liveSample=observeOverlaySample(liveSample,[],Date.now());hudWorkerSample=null;invalidateOcr(); ocrMessage = String(e);
+   }
    finally { ocrBusy = false; void send('ocr-status', ocrMessage); }
  }
  onMount(() => {
    let alive = true, polling = false;
-   const updateFocus = (value: boolean) => { if(value!==active) {suspendSetup();if(!value)setupStatus.message=$t("Esperando AoE4", "Waiting for AoE4");} active = value; if (value) preview = false; };
+   const updateFocus = (value: boolean) => {
+     if (value === active) return;
+     suspendSetup();
+     active = value;
+     if (value) {
+       preview = false;
+       void checkMatch();
+     } else {
+       matchVisibility.loseFocus();
+       matchVisible = !isTauri;
+       setupStatus.message = $t("Esperando AoE4", "Waiting for AoE4");
+     }
+   };
    const activate = async () => {
      if (await takeOverlayActivation()) {
        const inGame = await gameActive();
-       if (alive) { dismissCelebration();updateFocus(inGame); visible = true; preview = !inGame; }
+       if (alive) { dismissCelebration();updateFocus(inGame); visible = true; preview = !inGame || !matchVisibility.inMatch; }
      }
    };
    void makeClickThrough().catch(e => error = String(e));
@@ -398,6 +478,8 @@
      onGameReopened(() => {
        finish();
        resetSession();
+       matchVisibility.reset();
+       matchVisible = false;
        visible = true;
        preview = false;
        void send('setup-new-match');
@@ -408,6 +490,7 @@
      onRegionSelecting(value => { selecting = value; suspendSetup();calibration.reset(); }),
      on('hotkeys-suspend', value => suspended = Boolean(value)),
      on('hotkey-status-request', () => void send('hotkey-status', failedHotkeys)),
+     on('hud-shortages-request', () => void publishHudShortages(hudDisplay).catch(console.error)),
      on('overlay-action', value => manualAction(value as HotkeyAction)),
      on('setup-manual-build',()=>setup.manualBuild()),
      on('setup-retry',()=>{suspendSetup();calibration.reset();forceDetection=true;setupStatus.message=$t("Volvé a AoE4 para detectar el HUD", "Return to AoE4 to detect the HUD");report();}),
@@ -417,19 +500,31 @@
      onNativeEdit(() => void edit(true)),
      on('practice-status-request', report),
      on('restore-session', resetSession),
-     on('goto-step', value => { dismissCelebration(true);setup.suspend();invalidateOcr();clearAdvance(); stepIndex = clampIndex(build, Number(value) || 0); subtaskIndex=0; visible = true; report(); })
+     on('goto-step', value => {
+       dismissCelebration(true);setup.suspend();invalidateOcr();clearAdvance();
+       stepIndex = clampIndex(build, Number(value) || 0);subtaskIndex = 0;visible = true;
+       if (isTauri && (!active || !matchVisibility.inMatch)) preview = true;
+       report();
+     })
    ];
    const focus = async () => {
      if (polling) return; polling = true;
      try { const value = await gameActive(); if (alive) { updateFocus(value); await activate(); } }
-     catch { if (alive) active = false; }
+     catch { if (alive) updateFocus(false); }
      finally { polling = false; }
    };
    void focus(); const focusTimer = setInterval(() => void focus(), 1000);
    const tick = setInterval(report, 500);
    const ocrTimer = setInterval(() => void scan(), 700);
-   const setupTimer=setInterval(()=>void autoSetup(),1500);
-   return () => { alive = false;suspendSetup(); stops.forEach(stop => stop()); clearInterval(tick); clearInterval(focusTimer); clearInterval(ocrTimer);clearInterval(setupTimer); void unbindHotkeys(); };
+   const matchTimer = setInterval(() => void checkMatch(), 1500);
+   return () => { alive = false;suspendSetup(); stops.forEach(stop => stop()); clearInterval(tick); clearInterval(focusTimer); clearInterval(ocrTimer);clearInterval(matchTimer); void unbindHotkeys(); };
+ });
+ $effect(() => {
+   const display = hudDisplay;
+   const key = JSON.stringify(display);
+   if (key === lastHudDisplay) return;
+   lastHudDisplay = key;
+   void publishHudShortages(display).catch(console.error);
  });
  $effect(() => { void setEditing(editing || (preview && !celebration)).catch(e => error = String(e)); });
  $effect(() => {
@@ -460,7 +555,7 @@
 </script>
 
 <svelte:head><title>AoE4 Overlay</title></svelte:head>
-{#if data && settings && !selecting && !pickerOpen && ((visible && active) || editing || preview)}
+{#if data && settings && overlayShown}
  <div class="stage" class:browser={!isTauri}>
   <div bind:this={root} class="root" style="zoom: {settings.scale}; opacity: {settings.opacity}">
    {#if celebration}
@@ -478,8 +573,8 @@
    {#if error}<div class="notice">{error}</div>{/if}
    {#if readingView.showDetection}<div class="ocr-status">{!active?$t('Volvé a AoE4 para leer los contadores','Return to AoE4 to read counters'):liveSample.lastGoodAt!==null?$t('No puedo leer los contadores · revisá la región OCR','Counters unreadable · check the OCR region'):$t('Buscando contadores…','Finding counters…')}</div>{/if}
    {#if !build}<div class="notice">{$t("No hay builds cargados. Creá uno en la ventana de gestión.", "No builds loaded. Create one in the main window.")}</div>
-   {:else if settings.compact}<Compact {build} stepIndex={index} subtaskIndex={taskIndex} accent={settings.accent} civilizationColors={settings.civilizationColors} reading={readingView.reading} {trackingEnabled} {automation} nextKey={settings.hotkeys.next} {elapsed} showClock={settings.showClock} />
-   {:else}<Panel {build} stepIndex={index} subtaskIndex={taskIndex} accent={settings.accent} civilizationColors={settings.civilizationColors} reading={readingView.reading} {trackingEnabled} {automation} {elapsed} showClock={settings.showClock} hotkeys={settings.hotkeys} />{/if}
+   {:else if settings.compact}<Compact {build} stepIndex={index} subtaskIndex={taskIndex} accent={settings.accent} civilizationColors={settings.civilizationColors} reading={readingView.reading} {trackingEnabled} {automation} nextKey={settings.hotkeys.next} {elapsed} showClock={settings.showClock} showResourceTarget={settings.showHudShortages} />
+   {:else}<Panel {build} stepIndex={index} subtaskIndex={taskIndex} accent={settings.accent} civilizationColors={settings.civilizationColors} reading={readingView.reading} {trackingEnabled} {automation} {elapsed} showClock={settings.showClock} hotkeys={settings.hotkeys} showResourceTarget={settings.showHudShortages} />{/if}
    {/if}
   </div>
  </div>

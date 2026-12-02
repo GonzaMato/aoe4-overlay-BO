@@ -100,6 +100,7 @@ export interface Settings {
 	opacity: number;
 	accent: string;
 	civilizationColors: boolean;
+	showHudShortages: boolean;
 	compact: boolean;
 	showClock: boolean;
 	modes: string[];

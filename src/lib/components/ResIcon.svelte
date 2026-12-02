@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { locale, resourceLabel } from '#lib/i18n.ts';
+	import { RESOURCE_COLOR } from '#lib/resource-colors.ts';
 	import { type Resource } from '#lib/types.ts';
 
 	interface Props {
@@ -10,12 +11,6 @@
 	}
 	let { res, size = 16, labelled = false }: Props = $props();
 
-	const COLOR: Record<Resource, string> = {
-		food: '#E0705A',
-		wood: '#6FBF73',
-		gold: '#F2C84B',
-		stone: '#AEB6C2'
-	};
 </script>
 
 <svg
@@ -23,7 +18,7 @@
 	height={size}
 	viewBox="0 0 16 16"
 	fill="none"
-	stroke={COLOR[res]}
+	stroke={RESOURCE_COLOR[res]}
 	stroke-width="1.6"
 	stroke-linecap="round"
 	stroke-linejoin="round"

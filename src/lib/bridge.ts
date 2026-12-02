@@ -1,7 +1,7 @@
 // Todo lo que toca a Tauri pasa por acá. Fuera de Tauri (abriendo `npm run dev` en un
 // navegador) usa localStorage y BroadcastChannel, así la interfaz se puede probar sin compilar.
 
-import { emit, listen } from '@tauri-apps/api/event';
+import { emit, emitTo, listen } from '@tauri-apps/api/event';
 import { invoke as nativeInvoke } from '@tauri-apps/api/core';
 import { errorText } from './errors';
 import type { Language } from './i18n';
@@ -28,6 +28,7 @@ import type { AppData, Corner, Settings } from './types';
 import { uid } from './util';
 import type { Rectangle } from './region';
 import type { GameGeometry, GameInspection, SetupProfile } from './setup';
+import type { HudShortageDisplay } from './hud-shortages';
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -165,7 +166,10 @@ export const gameActive = () => isTauri ? invoke<boolean>('is_game_active') : Pr
 export const nativeDiagnostic = () => isTauri ? invoke<import('./diagnostics').NativeDiagnostic>('ocr_diagnostic') : Promise.resolve(null);
 export const openReleases = () => isTauri ? invoke<void>('open_releases') : Promise.resolve(window.open('https://github.com/GonzaMato/aoe4-overlay-BO/releases','_blank','noopener,noreferrer'));
 export const gameGeometry = () => isTauri ? invoke<GameGeometry | null>('game_geometry') : Promise.resolve(null);
+export const probeGameHud = () => invoke<boolean | null>('probe_game_hud');
 export const inspectGame = (expected:GameGeometry, hint:SetupProfile|null, exclude:Rectangle|null) => invoke<GameInspection>('inspect_game',{expected,hint,exclude});
+export const publishHudShortages = (display: HudShortageDisplay | null) =>
+	isTauri ? emitTo('hud-shortages', 'hud-shortages', display) : Promise.resolve();
 export async function overlayBounds():Promise<Rectangle|null> {
  if(!isTauri)return null;
  const win=getCurrentWindow(),p=await win.outerPosition(),s=await win.outerSize();
