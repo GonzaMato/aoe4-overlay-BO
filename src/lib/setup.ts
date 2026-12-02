@@ -1,9 +1,10 @@
-import type { AppData, Build } from './types';
-import type { Rectangle } from './region';
+import type { AppData, Build, Settings } from './types';
+import type { Point, Rectangle } from './region';
 import { preferredBuildId } from './util';
 import { label } from './i18n';
 
 export interface GameGeometry extends Rectangle { monitor: string; dpi: number; }
+export interface HudProbe { geometry: GameGeometry; hud: boolean; }
 export interface SetupProfile {
   key: string; width: number; height: number;
   workers: Rectangle; idle: Rectangle; clock: Rectangle | null;
@@ -34,6 +35,25 @@ export const profileKey = (g: GameGeometry) => `${g.monitor}|${g.width}x${g.heig
 export const geometryKey = (g: GameGeometry) => `${profileKey(g)}|${g.x},${g.y}`;
 export const relativeRect = (r: Rectangle, g: Rectangle): Rectangle => ({x:r.x-g.x,y:r.y-g.y,width:r.width,height:r.height});
 export const absoluteRect = (r: Rectangle, g: Rectangle): Rectangle => ({x:r.x+g.x,y:r.y+g.y,width:r.width,height:r.height});
+export function relativeOverlayPosition(position: Point | null, game: GameGeometry): Point | null {
+  if (!position) return null;
+  const x = position.x - game.x, y = position.y - game.y;
+  return x >= 0 && y >= 0 && x < game.width && y < game.height ? { x, y } : null;
+}
+export function overlayPlacement(game: GameGeometry | null, desktopPosition: Point | null, profilePosition: Point | null) {
+  if (game && profilePosition) {
+    return { area: game, position: { x: game.x + profilePosition.x, y: game.y + profilePosition.y } };
+  }
+  if (game && desktopPosition && !relativeOverlayPosition(desktopPosition, game)) {
+    return { area: null, position: desktopPosition };
+  }
+  return { area: game, position: desktopPosition };
+}
+export function setDesktopOverlayPosition(settings: Settings, position: Point | null) {
+  settings.position = position;
+  // A desktop placement applies even before the app has detected a game profile.
+  settings.setup.profiles = settings.setup.profiles.map(profile => profile.position ? { ...profile, position: null } : profile);
+}
 export function inside(r: unknown, width: number, height: number, minHeight = 10): r is Rectangle {
   if (!r || typeof r !== 'object') return false;
   const v=r as Rectangle;

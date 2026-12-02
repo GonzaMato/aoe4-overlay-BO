@@ -14,13 +14,13 @@
  import { parseWorkerRows, VillagerTotalGate } from '#lib/ocr.ts';
  import { AdvanceGate, advanceLabel, type Reading } from '#lib/advance.ts';
  import { taskRule, taskCount, moveTask, isLastTask, reconcileCursor } from '#lib/subtasks.ts';
- import type { AppData, HotkeyAction, Practice } from '#lib/types.ts';
+ import type { AppData, HotkeyAction, OverlaySettingsPatch, Practice } from '#lib/types.ts';
  import { gameGeometry, probeGameHud, inspectGame, overlayBounds, publishHudShortages } from '#lib/bridge.ts';
  import { hudShortageDisplay, type HudWorkerSample } from '#lib/hud-shortages.ts';
  import { SetupController } from '#lib/setup-controller.ts';
  import { MatchVisibility } from '#lib/match-visibility.ts';
  import { automaticAllowed, CounterCalibration } from '#lib/onboarding.ts';
- import { absoluteRect, geometryKey, profileKey, clockCandidate, readMatchLoading, chooseBuild, validProfile, type GameGeometry, type SetupStatus, type SetupProfile } from '#lib/setup.ts';
+ import { absoluteRect, geometryKey, profileKey, overlayPlacement, relativeOverlayPosition, setDesktopOverlayPosition, clockCandidate, readMatchLoading, chooseBuild, validProfile, type GameGeometry, type SetupStatus, type SetupProfile } from '#lib/setup.ts';
 
  let data = $state<AppData | null>(null);
  let stepIndex = $state(0);
@@ -53,14 +53,14 @@
  let ocrMessage = $state('');
  let error = $state('');
  let setup = new SetupController();
- let game = $state<GameGeometry | null>(null);
+ let game = $state.raw<GameGeometry | null>(null);
  let setupStatus = $state<SetupStatus>({message:$t("Esperando AoE4", "Waiting for AoE4"),profile:$t("Sin perfil", "No profile"),counters:$t("Pendientes", "Pending"),civilization:$t("Elegí tu build o indicá tu nombre de jugador", "Choose a build or enter your player name"),clock:$t("Esperando reloj visible", "Waiting for a visible game timer"),manualClock:false,geometry:null});
  const calibration = new CounterCalibration();
  let matchCheckBusy=false, pendingCiv:string|null=null;
  let sessionLocked=false;
  let forceDetection=false;
  let lastRoster='';
- const pendingPositions=new Map<string,{x:number;y:number}>();
+ const pendingPositions = new Map<string, NonNullable<AppData['settings']['position']>>();
  const settings = $derived(data?.settings ?? null);
  const currentProfile=$derived(game ? settings?.setup.profiles.find(p=>p.key===profileKey(game!))??null : null);
  const build = $derived(data ? (data.builds.find(b => b.id === data!.settings.activeBuildId) ?? null) : null);
@@ -138,7 +138,6 @@
      clock = new PracticeClock(); elapsed = null;
    }
    const positionChanged = JSON.stringify(data?.settings.position) !== JSON.stringify(incoming.settings.position);
-   const resetPosition=positionChanged && incoming.settings.position===null && incoming.settings.setup.enabled && game;
    data = incoming; locale.set(incoming.settings.language);
    if(languageChanged){
      ocrMessage='';
@@ -150,32 +149,36 @@
        clock:setup.clock.manual?$t('Control manual','Manual control'):$t('Esperando reloj visible','Waiting for a visible game timer')};
      void send('ocr-status','');report();
    }
-   if(resetPosition && game) {
-     pendingPositions.delete(profileKey(game));
-     const profile=data.settings.setup.profiles.find(p=>p.key===profileKey(game!));
-     if(profile)saveProfile({...profile,position:null});
-   }
+   if (positionChanged) { pendingPositions.clear();setup.suspend(); }
    if (editing && root && positionChanged) {
      const rect = root.getBoundingClientRect(), s = incoming.settings;
      void placeOverlay(rect.width, rect.height, s.corner, s.offsetX, s.offsetY, s.position).catch(e => error = String(e));
    }
  }
- function persist(patch: Partial<AppData['settings']>) {
+ function persist(patch: OverlaySettingsPatch) {
    void send('overlay-settings', patch);
+ }
+ function updateProfilePosition(position: AppData['settings']['position']): OverlaySettingsPatch['profilePosition'] {
+   if (!data || !game) return;
+   const key = profileKey(game);
+   const relative = relativeOverlayPosition(position, game);
+   const profiles = data.settings.setup.profiles;
+   const index = profiles.findIndex(profile => profile.key === key);
+   if (index >= 0) profiles[index] = { ...profiles[index], position: relative };
+   else if (relative) pendingPositions.set(key, relative);
+   else pendingPositions.delete(key);
+   return { key, position: relative };
  }
  async function edit(value = !editing) {
    dismissCelebration();
    suspendSetup();
    try {
      if (!value && data) {
-       data.settings.position = await overlayPosition(); persist({ position: data.settings.position });
-       if(settings?.setup.enabled && game && data.settings.position) {
-         const position={x:data.settings.position.x-game.x,y:data.settings.position.y-game.y};
-         if(position.x>=0 && position.y>=0 && position.x<game.width && position.y<game.height) {
-           pendingPositions.set(profileKey(game),position);
-           if(currentProfile)saveProfile({...currentProfile,position});
-         }
-       }
+       const position = await overlayPosition();
+       const profilePosition = updateProfilePosition(position);
+       if (profilePosition) data.settings.position = position;
+       else setDesktopOverlayPosition(data.settings, position);
+       persist({ position, profilePosition });
      }
      await setEditing(value || preview); editing = value; visible = true; report();
    } catch (e) { error = String(e); }
@@ -316,6 +319,9 @@
      }
    }
  }
+ function updateGameGeometry(geometry: GameGeometry) {
+   if (!game || geometryKey(game) !== geometryKey(geometry)) game = geometry;
+ }
  async function checkMatch() {
    if (!isTauri || !settings || !active || editing || selecting || pickerOpen || matchCheckBusy) return;
    matchCheckBusy = true;
@@ -324,8 +330,11 @@
        await autoSetup();
      } else {
        const token = setup.token();
-       const hud = await probeGameHud();
-       if (token === setup.token() && hud !== null) observeMatchHud(hud);
+       const result = await probeGameHud();
+       if (token === setup.token() && result) {
+         updateGameGeometry(result.geometry);
+         observeMatchHud(result.hud);
+       }
      }
    } catch {
      // An interrupted capture isn't evidence that the HUD disappeared.
@@ -340,7 +349,8 @@
      const geometry=await gameGeometry();
      if(initial!==setup.token() || !settings?.setup.enabled || !active || editing || selecting)return;
      if(!geometry) {suspendSetup();setupStatus.message=$t("No encuentro AoE4 en primer plano", "AoE4 is not in the foreground");return;}
-     if(setup.geometry(geometry)) {hudWorkerSample=null;invalidateOcr();calibration.reset();game=geometry;}
+     if(setup.geometry(geometry)) {hudWorkerSample=null;invalidateOcr();calibration.reset();}
+     updateGameGeometry(geometry);
      setupStatus.geometry=geometry;setupStatus.profile=`${geometry.width} × ${geometry.height} · ${geometry.dpi/96*100}% · ${geometry.monitor}`;
      const token=setup.token(), hint=data.settings.setup.profiles.find(p=>p.key===profileKey(geometry))??null;
      requestToken=token;
@@ -405,7 +415,10 @@
      if(!sample)calibration.interrupt();
      if(sample?.stable && result.workers && result.idle) {
        const manual=!!hint?.manual && JSON.stringify(hint.workers)===JSON.stringify(result.workers) && JSON.stringify(hint.idle)===JSON.stringify(result.idle);
-       saveProfile({key:profileKey(geometry),width:geometry.width,height:geometry.height,workers:result.workers,idle:result.idle,clock:hint?.clock??(time?candidate?.rect??null:null),position:pendingPositions.get(profileKey(geometry))??hint?.position??null,manual:!forceDetection&&manual});
+       const key = profileKey(geometry);
+       const position = currentProfile?.position ?? pendingPositions.get(key) ?? null;
+       saveProfile({key,width:geometry.width,height:geometry.height,workers:result.workers,idle:result.idle,clock:hint?.clock??(time?candidate?.rect??null:null),position,manual:!forceDetection&&manual});
+       pendingPositions.delete(key);
        forceDetection=false;
      }
      setupStatus.message=reading && clock.running?$t("Listo", "Ready"):reading?$t("Contadores encontrados · falta iniciar o leer el reloj", "Counters found · start the timer or make it visible"):$t("Revisá los contadores", "Check the counters");
@@ -538,11 +551,9 @@
  });
  $effect(() => {
    if (!root || !settings || editing) return;
-   const { corner, offsetX, offsetY, position } = settings;
-   const area=settings.setup.enabled?game:null;
-   const saved=currentProfile?.position;
-   const anchor=area?(saved?{x:area.x+saved.x,y:area.y+saved.y}:null):position;
-   const place = () => { const rect = root!.getBoundingClientRect(); if (rect.width && rect.height) void placeOverlay(rect.width, rect.height, corner, offsetX, offsetY, anchor,area).catch(e => error = String(e)); };
+   const { corner, offsetX, offsetY } = settings;
+   const { area, position } = overlayPlacement(game, settings.position, currentProfile?.position ?? null);
+   const place = () => { const rect = root!.getBoundingClientRect(); if (rect.width && rect.height) void placeOverlay(rect.width, rect.height, corner, offsetX, offsetY, position, area).catch(e => error = String(e)); };
    place(); const observer = new ResizeObserver(place); observer.observe(root);
    return () => observer.disconnect();
  });

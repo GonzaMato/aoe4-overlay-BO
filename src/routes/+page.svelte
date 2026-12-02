@@ -15,9 +15,9 @@
 	import { downloadBackup, importBuilds } from '#lib/imports.ts';
 	import { syncLanguage, isTauri, keepAlive, loadData, takeInstallerLanguage, on, onDataChanged, onQuitRequested, onRegionSelected, quitApp, saveData, send } from '#lib/bridge.ts';
 	import { cloneBuild, newBuild, replaceWithStarterBuilds } from '#lib/defaults.ts';
-	import type { AppData, Build, Practice } from '#lib/types.ts';
+	import type { AppData, Build, OverlaySettingsPatch, Practice } from '#lib/types.ts';
 	import { preferredBuildId, rememberDefault, setDefaultBuild } from '#lib/util.ts';
-	import { profileKey, relativeRect, validProfile, suggestPlayerName, type RosterEntry, type SetupStatus } from '#lib/setup.ts';
+	import { profileKey, relativeRect, setDesktopOverlayPosition, validProfile, suggestPlayerName, type RosterEntry, type SetupStatus } from '#lib/setup.ts';
 
 	let data = $state<AppData | null>(null);
 	let tab = $state<'builds' | 'settings' | 'practice' | 'welcome' | 'help'>('builds');
@@ -244,10 +244,22 @@
 			}),
 			on('overlay-settings', value => {
 				if (!data || restoring) return;
-				const patch = value as Partial<Pick<AppData['settings'], 'compact' | 'activeBuildId' | 'position'>>;
+				const patch = value as OverlaySettingsPatch;
 				if (typeof patch.compact === 'boolean') data.settings.compact = patch.compact;
 				if (patch.activeBuildId !== undefined && data.builds.some(b => b.id === patch.activeBuildId)) data.settings.activeBuildId = patch.activeBuildId;
-				if ('position' in patch) data.settings.position = patch.position ?? null;
+				if ('position' in patch) {
+					if (patch.profilePosition) data.settings.position = patch.position ?? null;
+					else setDesktopOverlayPosition(data.settings, patch.position ?? null);
+				}
+				if (patch.profilePosition) {
+					const { key, position } = patch.profilePosition;
+					const profiles = data.settings.setup.profiles;
+					const index = profiles.findIndex(profile => profile.key === key);
+					if (index >= 0) {
+						const updated = { ...profiles[index], position };
+						if (validProfile(updated)) profiles[index] = updated;
+					}
+				}
 			}),
 			on('practice-update', value => {
 				if (!data || restoring) return;

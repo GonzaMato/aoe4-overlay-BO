@@ -8,7 +8,7 @@
 	import HotkeyInput from './HotkeyInput.svelte';
 	import ListEditor from './ListEditor.svelte';
 	import SetupView from './SetupView.svelte';
-	import type { RosterEntry, SetupStatus } from '#lib/setup.ts';
+	import { setDesktopOverlayPosition, type RosterEntry, type SetupStatus } from '#lib/setup.ts';
 	import { HOTKEY_ACTIONS, type Build, type Corner, type Settings } from '#lib/types.ts';
 
 	interface Props {
@@ -163,14 +163,14 @@
 		<div class="actions"><button type="button" class="primary" onclick={() => void send('overlay-action', 'editPosition')}>{editing ? $t("Guardar posición y terminar edición", "Save position and finish editing") : $t("Mover overlay con el mouse", "Drag overlay to move it")}</button><span class="help inline">{settings.position ? $t("Posición personalizada", "Custom position") : $t("Ubicación por esquina", "Corner position")}</span></div>
 		{#if monitors.length}
 			<label class="field"><span class="label">{$t("Mover a monitor", "Move to monitor")}</span>
-				<select aria-label={$t("Mover a monitor", "Move to monitor")} onchange={e => { const m = monitors[Number(e.currentTarget.value)]; if (m) settings.position = { x: m.position.x + 40, y: m.position.y + 80 }; }}>
+				<select aria-label={$t("Mover a monitor", "Move to monitor")} onchange={e => { const m = monitors[Number(e.currentTarget.value)]; if (m) setDesktopOverlayPosition(settings, { x: m.position.x + 40, y: m.position.y + 80 }); }}>
 					<option value="">{$t("Elegir monitor…", "Choose a monitor…")}</option>
 					{#each monitors as monitor, i}<option value={i}>{monitor.name || `Monitor ${i + 1}`} · {monitor.size.width} × {monitor.size.height}</option>{/each}
 				</select>
 			</label>
 		{/if}
 		<details><summary>{$t("Ubicación precisa por esquina y márgenes", "Position by corner and margins")}</summary>
-		{#if settings.position}<p class="help">{$t("Estás usando una posición personalizada. Restablecé la ubicación para aplicar estos valores.", "Switch from your custom position to apply these values.")}</p><button type="button" class="ghost" onclick={() => settings.position = null}>{$t("Usar esquina y márgenes", "Use corner and margins")}</button>{/if}
+		{#if settings.position}<p class="help">{$t("Estás usando una posición personalizada. Restablecé la ubicación para aplicar estos valores.", "Switch from your custom position to apply these values.")}</p><button type="button" class="ghost" onclick={() => setDesktopOverlayPosition(settings, null)}>{$t("Usar esquina y márgenes", "Use corner and margins")}</button>{/if}
 		<div class="grid">
 			<fieldset disabled={!!settings.position}>
 				<legend class="label">{$t("Esquina", "Corner")}</legend>

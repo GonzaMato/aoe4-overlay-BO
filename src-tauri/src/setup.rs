@@ -149,7 +149,7 @@ fn resource_icons_visible(pixels: &[u8], game_width: i32, area: &Rect) -> bool {
 }
 
 #[tauri::command]
-pub async fn probe_game_hud() -> Result<Option<bool>, String> {
+pub async fn probe_game_hud() -> Result<Option<HudProbe>, String> {
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(|| {
@@ -162,14 +162,25 @@ pub async fn probe_game_hud() -> Result<Option<bool>, String> {
                 y: game.y + area.y,
                 ..area
             })?;
-            let visible = resource_icons_visible(&pixels, game.width, &area);
-            Ok((game_geometry().as_ref() == Some(&game)).then_some(visible))
+            let hud = resource_icons_visible(&pixels, game.width, &area);
+            Ok(
+                (game_geometry().as_ref() == Some(&game)).then_some(HudProbe {
+                    geometry: game,
+                    hud,
+                }),
+            )
         })
         .await
         .map_err(|error| error.to_string())?
     }
     #[cfg(not(windows))]
     Ok(None)
+}
+
+#[derive(Serialize)]
+pub struct HudProbe {
+    geometry: GameGeometry,
+    hud: bool,
 }
 
 /// Four differently colored resource anchors at a consistent pitch; never a column of numbers.
