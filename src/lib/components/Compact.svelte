@@ -23,11 +23,15 @@
 		nextKey?: string;
 		elapsed?: number | null;
 		showClock?: boolean;
+		/** En pasos con mínimo de recursos, muestra instrucción, nota y mínimo completos. */
+		showResourceTarget?: boolean;
 	}
-	let { build, stepIndex, subtaskIndex=0, accent, civilizationColors=false, reading=null, trackingEnabled=false, automation, nextKey='PageDown', elapsed = null, showClock = true }: Props = $props();
+	let { build, stepIndex, subtaskIndex=0, accent, civilizationColors=false, reading=null, trackingEnabled=false, automation, nextKey='PageDown', elapsed = null, showClock = true, showResourceTarget = false }: Props = $props();
 
 	const step = $derived(build.steps[stepIndex]);
 	const task = $derived(step?activeTask(step,subtaskIndex):null);
+	const rule = $derived(step?taskRule(step,subtaskIndex,build.steps[stepIndex-1]):null);
+	const full = $derived(showResourceTarget && rule?.kind==='resources');
 	const change = $derived(deltas(build, stepIndex));
 	const changed = $derived(RESOURCES.filter((r) => change[r] !== 0));
 	const clockOn = $derived(showClock && elapsed !== null);
@@ -37,7 +41,7 @@
 	const context=$derived(automation??{enabled:trackingEnabled,confirmed:true,live:true,hasReading:!!reading,finalTask:isLastTask(build,{step:stepIndex,task:subtaskIndex})});
 </script>
 
-<div class="bar" class:civilization-theme={!!overlayTheme(build.civ, civilizationColors, accent).palette} style={overlayThemeStyle(build.civ, civilizationColors, accent)}>
+<div class="bar" class:full class:civilization-theme={!!overlayTheme(build.civ, civilizationColors, accent).palette} style={overlayThemeStyle(build.civ, civilizationColors, accent)}>
 	<CivFlag civ={build.civ} size={24} decorative={false}/>
 	{#if !step}
 		<span class="text">{$t("Este build todavía no tiene pasos.", "This build has no steps yet.")}</span>
@@ -51,12 +55,13 @@
 		<span class="sep" aria-hidden="true"></span>
 		<div class="main">
 			<span class="action">{task?.action || $t("Sin acción cargada", "No action entered")}</span>
+			{#if full && task?.note}<span class="note">{task.note}</span>{/if}
 			<span class="meta">
 				{$t(`Paso ${stepIndex + 1} / ${build.steps.length}`, `Step ${stepIndex + 1} / ${build.steps.length}`)}{step.subtasks?.length?$t(` · Tarea ${subtaskIndex+1}/${step.subtasks.length}`, ` · Task ${subtaskIndex+1}/${step.subtasks.length}`):''}{step.time != null
 					? $t(` · objetivo ${formatTime(step.time)}`, ` · target ${formatTime(step.time)}`)
 					: ''}
 			</span>
-			<div class="reading-line"><AdvanceStatus rule={taskRule(step,subtaskIndex,build.steps[stepIndex-1])} context={context} {nextKey} compact/>
+			<div class="reading-line"><AdvanceStatus rule={rule!} context={context} {nextKey} showTarget={full} compact/>
 			{#if trackingEnabled}<span>{$t('Leídos','Read')}: {$locale==='es'?'C':'F'} {reading?.workers.food??'—'} · {$locale==='es'?'M':'W'} {reading?.workers.wood??'—'} · {$locale==='es'?'O':'G'} {reading?.workers.gold??'—'} · {$locale==='es'?'P':'S'} {reading?.workers.stone??'—'} · {$t('Inact.','Idle')} {reading?.idle??'—'}</span>{/if}</div>
 		</div>
 		{#if changed.length}
@@ -146,6 +151,23 @@
 		color: var(--dim);
 	}
 	.text {
+		color: var(--soft);
+	}
+	/* Full instruction: only the text column wraps; the other groups keep their size. */
+	.full > :global(:not(.main)) {
+		flex-shrink: 0;
+	}
+	.full .main {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	.full .action {
+		overflow: visible;
+	}
+	.note {
+		margin: 1px 0 2px;
+		font-size: 13px;
+		line-height: 18px;
 		color: var(--soft);
 	}
 	.deltas {

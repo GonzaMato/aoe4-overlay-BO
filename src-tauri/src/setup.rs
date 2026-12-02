@@ -37,6 +37,8 @@ pub struct Inspection {
     rows: Vec<String>,
     lines: Vec<OcrLine>,
     hud: bool,
+    #[serde(rename = "readError")]
+    read_error: Option<String>,
 }
 
 #[tauri::command]
@@ -48,10 +50,10 @@ pub fn game_geometry() -> Option<GameGeometry> {
             Graphics::Gdi::*,
             UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
         };
-        if !crate::desktop::game_active() {
+        let hwnd = GetForegroundWindow();
+        if !crate::desktop::game_active() || hwnd != GetForegroundWindow() {
             return None;
         }
-        let hwnd = GetForegroundWindow();
         let mut rect = RECT::default();
         GetClientRect(hwnd, &mut rect).ok()?;
         let mut origin = POINT::default();
@@ -120,41 +122,100 @@ pub fn crop(pixels: &[u8], w: i32, h: i32, r: &Rect) -> Result<Vec<u8>, String> 
     Ok(out)
 }
 
+fn resource_search_width(game_width: i32) -> i32 {
+    (game_width / 4).clamp(48, 128)
+}
+
+fn hud_capture_area(width: i32, height: i32) -> Rect {
+    // Allow for the 310 px HUD at up to 2× UI scale, and for 32 px icons at that scale.
+    let y = (height / 3).max(height - 620);
+    Rect {
+        x: 0,
+        y,
+        width: (resource_search_width(width) + 64).min(width),
+        height: height - y,
+    }
+}
+
+fn resource_icons_visible(pixels: &[u8], game_width: i32, area: &Rect) -> bool {
+    find_resource_icons(
+        pixels,
+        area.width,
+        area.height,
+        resource_search_width(game_width),
+        0,
+    )
+    .is_some()
+}
+
+#[tauri::command]
+pub async fn probe_game_hud() -> Result<Option<bool>, String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(|| {
+            let Some(game) = game_geometry() else {
+                return Ok(None);
+            };
+            let area = hud_capture_area(game.width, game.height);
+            let pixels = crate::desktop::capture(&Rect {
+                x: game.x + area.x,
+                y: game.y + area.y,
+                ..area
+            })?;
+            let visible = resource_icons_visible(&pixels, game.width, &area);
+            Ok((game_geometry().as_ref() == Some(&game)).then_some(visible))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+    #[cfg(not(windows))]
+    Ok(None)
+}
+
 /// Four differently colored resource anchors at a consistent pitch; never a column of numbers.
-fn detect_hud(pixels: &[u8], w: i32, h: i32) -> Option<(Rect, Rect)> {
+fn find_resource_icons(
+    pixels: &[u8],
+    w: i32,
+    h: i32,
+    end_x: i32,
+    start_y: i32,
+) -> Option<(i32, i32, f32)> {
     let atlas = include_bytes!("../assets/resource-icons.bgra");
     let mut samples = Vec::new();
+    let mut food_count = 0;
     for row in 0..4 {
         for y in (2..30).step_by(3) {
             for x in (2..30).step_by(3) {
                 let i = ((row * 32 + y) * 32 + x) * 4;
                 let (b, g, r) = (atlas[i], atlas[i + 1], atlas[i + 2]);
                 if r.max(g).max(b) > 150 && (row == 3 || r.max(g).max(b) - r.min(g).min(b) > 55) {
-                    samples.push((x as f32, (row * 52 + y) as f32, [b, g, r], row));
+                    samples.push((x as f32, (row * 52 + y) as f32, [b, g, r]));
                 }
             }
         }
+        if row == 0 {
+            food_count = samples.len();
+        }
     }
-    let score = |x: i32, y: i32, s: f32, food_only: bool| -> f32 {
-        let mut error = 0_f32;
-        let mut count = 0;
-        for &(dx, dy, color, row) in &samples {
-            if food_only && row != 0 {
-                continue;
-            }
+    let score = |x: i32, y: i32, s: f32, sample_count: usize, limit: f32| -> f32 {
+        let channels = (sample_count * 3).max(1) as f32;
+        let budget = (channels * limit) as u32;
+        let mut error = 0_u32;
+        for &(dx, dy, [b, g, r]) in &samples[..sample_count] {
             let px = x + (dx * s).round() as i32;
             let py = y + (dy * s).round() as i32;
             if px < 0 || py < 0 || px >= w || py >= h {
                 return f32::MAX;
             }
             let i = ((py * w + px) * 4) as usize;
-            error += (0..3)
-                .map(|c| (i32::from(pixels[i + c]) - i32::from(color[c])).unsigned_abs() as f32)
-                .sum::<f32>()
-                / 3.0;
-            count += 1;
+            error += u32::from(pixels[i].abs_diff(b))
+                + u32::from(pixels[i + 1].abs_diff(g))
+                + u32::from(pixels[i + 2].abs_diff(r));
+            if error > budget {
+                return f32::MAX;
+            }
         }
-        error / count.max(1) as f32
+        error as f32 / channels
     };
     let mut best: Option<(f32, i32, i32, f32)> = None;
     let mut candidates = Vec::new();
@@ -162,12 +223,12 @@ fn detect_hud(pixels: &[u8], w: i32, h: i32) -> Option<(Rect, Rect)> {
         let scale = n as f32 / 20.0;
         let end_y = h - (188.0 * scale).ceil() as i32;
         // HUD stays at the left/bottom; the size, row spacing and position are searched.
-        for y in ((h / 3).max(0)..=end_y).step_by(2) {
-            for x in (0..(w / 4).clamp(48, 128)).step_by(2) {
-                if score(x, y, scale, true) > 45.0 {
+        for y in (start_y..=end_y).step_by(2) {
+            for x in (0..end_x).step_by(2) {
+                if score(x, y, scale, food_count, 45.0) > 45.0 {
                     continue;
                 }
-                let value = score(x, y, scale, false);
+                let value = score(x, y, scale, samples.len(), 45.0);
                 if value < 45.0 {
                     candidates.push((value, x, y, scale));
                     if best.is_none_or(|b| value < b.0) {
@@ -184,7 +245,7 @@ fn detect_hud(pixels: &[u8], w: i32, h: i32) -> Option<(Rect, Rect)> {
         for dy in -2..=2 {
             for dx in -2..=2 {
                 let s = seed.2 + ds as f32 * 0.01;
-                let v = score(seed.0 + dx, seed.1 + dy, s, false);
+                let v = score(seed.0 + dx, seed.1 + dy, s, samples.len(), value);
                 if v < value {
                     value = v;
                     x = seed.0 + dx;
@@ -203,6 +264,11 @@ fn detect_hud(pixels: &[u8], w: i32, h: i32) -> Option<(Rect, Rect)> {
     {
         return None;
     }
+    Some((x, y, scale))
+}
+
+fn detect_hud(pixels: &[u8], w: i32, h: i32) -> Option<(Rect, Rect)> {
+    let (x, y, scale) = find_resource_icons(pixels, w, h, resource_search_width(w), h / 3)?;
     let rect = |dx: f32, dy: f32, width: f32, height: f32| Rect {
         x: x + (dx * scale).round() as i32,
         y: y + (dy * scale).round() as i32,
@@ -259,8 +325,8 @@ fn read_counters(
     pixels: &[u8],
     g: &GameGeometry,
     hint: Option<&Hint>,
+    detected: Option<(Rect, Rect)>,
 ) -> Result<Option<HudCounters>, String> {
-    let detected = detect_hud(pixels, g.width, g.height);
     if let Some(h) = hint.filter(|h| {
         h.manual
             && inside(&h.workers, g.width, g.height)
@@ -300,14 +366,75 @@ fn read_counters(
     }))
 }
 
+#[cfg(windows)]
+fn read_setup_text(
+    pixels: &[u8],
+    g: &GameGeometry,
+    hint: Option<&Hint>,
+    hud: bool,
+) -> Result<Vec<OcrLine>, String> {
+    if !hud {
+        return recognize_text(pixels, g.width, g.height, 0, 0);
+    }
+    let clock_hint = hint.and_then(|h| h.clock.as_ref()).filter(|r| {
+        inside(r, g.width, g.height)
+            && r.x >= g.width * 40 / 100
+            && r.x + r.width <= g.width * 60 / 100
+            && r.y + r.height <= g.height * 24 / 100
+    });
+    if let Some(cached) = clock_hint
+        .and_then(|r| {
+            recognize_clock(
+                &crop(pixels, g.width, g.height, r).ok()?,
+                r.width,
+                r.height,
+                r.x,
+                r.y,
+            )
+            .ok()
+        })
+        .filter(|lines| lines.iter().any(|line| line.text.contains(':')))
+    {
+        return Ok(cached);
+    }
+    let area = Rect {
+        x: g.width * 40 / 100,
+        y: 0,
+        width: g.width * 20 / 100,
+        height: g.height * 24 / 100,
+    };
+    recognize_clock(
+        &crop(pixels, g.width, g.height, &area)?,
+        area.width,
+        area.height,
+        area.x,
+        area.y,
+    )
+}
+
 #[tauri::command]
 pub async fn inspect_game(
+    app: tauri::AppHandle,
     expected: GameGeometry,
     hint: Option<Hint>,
     exclude: Option<Rect>,
 ) -> Result<Inspection, String> {
     #[cfg(windows)]
     {
+        use tauri::Manager;
+        let cue_bounds = app.get_webview_window("hud-shortages").and_then(|window| {
+            if !window.is_visible().ok()? {
+                return None;
+            }
+            let p = window.outer_position().ok()?;
+            let s = window.outer_size().ok()?;
+            Some(Rect {
+                x: p.x,
+                y: p.y,
+                width: s.width as i32,
+                height: s.height as i32,
+            })
+        });
         tauri::async_runtime::spawn_blocking(move || {
             if game_geometry().as_ref() != Some(&expected) {
                 return Err("La ventana del juego cambió.".into());
@@ -319,8 +446,10 @@ pub async fn inspect_game(
                 width: g.width,
                 height: g.height,
             })?;
-            if let Some(r) = exclude {
-                // The topmost overlay is part of the screen capture; erase it before any OCR.
+            let detected = detect_hud(&pixels, g.width, g.height);
+            let mut hud = detected.is_some();
+            for r in [exclude, cue_bounds].into_iter().flatten() {
+                // Keep both overlay windows out of the captured text and counters.
                 for y in (r.y - g.y).max(0)
                     ..(i64::from(r.y) + i64::from(r.height) - i64::from(g.y))
                         .clamp(0, i64::from(g.height)) as i32
@@ -334,64 +463,14 @@ pub async fn inspect_game(
                     }
                 }
             }
-            let clock_hint = hint.as_ref().and_then(|h| h.clock.clone()).filter(|r| {
-                inside(r, g.width, g.height)
-                    && r.x >= g.width * 40 / 100
-                    && r.x + r.width <= g.width * 60 / 100
-                    && r.y + r.height <= g.height * 24 / 100
+            let reading = read_counters(&pixels, g, hint.as_ref(), detected).and_then(|counters| {
+                hud |= counters.is_some();
+                let lines = read_setup_text(&pixels, g, hint.as_ref(), hud)?;
+                Ok((counters, lines))
             });
-            let counters = read_counters(&pixels, g, hint.as_ref())?;
-            let hud = counters.is_some();
-            let text_rect = if hud {
-                Rect {
-                    x: g.width * 40 / 100,
-                    y: 0,
-                    width: g.width * 20 / 100,
-                    height: g.height * 24 / 100,
-                }
-            } else {
-                Rect {
-                    x: 0,
-                    y: 0,
-                    width: g.width,
-                    height: g.height,
-                }
-            };
-            let text_pixels = crop(&pixels, g.width, g.height, &text_rect)?;
-            let cached_lines = if hud {
-                clock_hint
-                    .and_then(|r| {
-                        recognize_clock(
-                            &crop(&pixels, g.width, g.height, &r).ok()?,
-                            r.width,
-                            r.height,
-                            r.x,
-                            r.y,
-                        )
-                        .ok()
-                    })
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let lines = if cached_lines.iter().any(|l| l.text.contains(':')) {
-                cached_lines
-            } else if hud {
-                recognize_clock(
-                    &text_pixels,
-                    text_rect.width,
-                    text_rect.height,
-                    text_rect.x,
-                    text_rect.y,
-                )?
-            } else {
-                recognize_text(
-                    &text_pixels,
-                    text_rect.width,
-                    text_rect.height,
-                    text_rect.x,
-                    text_rect.y,
-                )?
+            let (counters, lines, read_error) = match reading {
+                Ok((counters, lines)) => (counters, lines, None),
+                Err(error) => (None, Vec::new(), Some(error)),
             };
             if game_geometry().as_ref() != Some(&expected) {
                 return Err("La ventana del juego cambió durante la lectura.".into());
@@ -403,6 +482,7 @@ pub async fn inspect_game(
                 rows: counters.map(|c| c.rows).unwrap_or_default(),
                 lines,
                 hud,
+                read_error,
             })
         })
         .await
@@ -410,7 +490,7 @@ pub async fn inspect_game(
     }
     #[cfg(not(windows))]
     {
-        let _ = (expected, hint, exclude);
+        let _ = (app, expected, hint, exclude);
         Err("Disponible en Windows.".into())
     }
 }
@@ -665,17 +745,26 @@ mod tests {
             clock: None,
             manual: true,
         };
+        let read = |pixels: &[u8], hint: &Hint| {
+            read_counters(
+                pixels,
+                &g,
+                Some(hint),
+                detect_hud(pixels, g.width, g.height),
+            )
+            .unwrap()
+        };
         for row in panel.chunks_exact_mut(260 * 4) {
             row[..58 * 4].fill(0);
         }
         assert!(detect_hud(&panel, g.width, g.height).is_none());
-        let counters = read_counters(&panel, &g, Some(&hint)).unwrap().unwrap();
+        let counters = read(&panel, &hint).unwrap();
         assert_eq!(counters.workers, hint.workers);
         assert_eq!(counters.idle, hint.idle);
         assert_eq!(counters.rows, ["4", "6", "2", "0", "1"]);
 
         hint.manual = false;
-        assert!(read_counters(&panel, &g, Some(&hint)).unwrap().is_none());
+        assert!(read(&panel, &hint).is_none());
         hint.manual = true;
         let mut missing_food = panel.clone();
         let food = &hint.workers;
@@ -683,18 +772,14 @@ mod tests {
             let start = ((y * g.width + food.x) * 4) as usize;
             missing_food[start..start + food.width as usize * 4].fill(0);
         }
-        assert!(
-            read_counters(&missing_food, &g, Some(&hint))
-                .unwrap()
-                .is_none()
-        );
+        assert!(read(&missing_food, &hint).is_none());
         // Keep the digits, but remove the blue idle-button background (non-HUD screen).
         for pixel in panel.chunks_exact_mut(4) {
             if pixel[0] > pixel[2].saturating_add(50) {
                 pixel[..3].fill(0);
             }
         }
-        assert!(read_counters(&panel, &g, Some(&hint)).unwrap().is_none());
+        assert!(read(&panel, &hint).is_none());
     }
 
     #[cfg(windows)]
@@ -815,11 +900,17 @@ mod tests {
             let found = detect_hud(&image, w as i32, h as i32).expect("real resource panel");
             assert!((found.0.x - (ox as f32 + 190.0 * scale).round() as i32).abs() <= 4);
             assert!((found.0.y - (oy as f32 + 93.0 * scale).round() as i32).abs() <= 4);
+            let area = hud_capture_area(w as i32, h as i32);
+            let icons = crop(&image, w as i32, h as i32, &area).unwrap();
+            assert!(resource_icons_visible(&icons, w as i32, &area));
         }
         assert!(detect_hud(&vec![0; 1280 * 900 * 4], 1280, 900).is_none());
         let mut missing = panel.to_vec();
         missing[208 * 260 * 4..].fill(0);
         assert!(detect_hud(&missing, 260, 310).is_none());
+        let area = hud_capture_area(260, 310);
+        let icons = crop(&missing, 260, 310, &area).unwrap();
+        assert!(!resource_icons_visible(&icons, 260, &area));
     }
     #[test]
     #[ignore = "Requires installed Windows OCR"]

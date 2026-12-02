@@ -238,6 +238,8 @@
 			<div class="checks">
 				<label class="radio"><input type="checkbox" bind:checked={settings.compact} />{$t(" Modo compacto (una sola línea)", " Compact mode (single line)")}</label>
 				<label class="radio"><input type="checkbox" bind:checked={settings.showClock} />{$t(" Mostrar reloj contra el objetivo", " Show clock against target time")}</label>
+				<label class="radio"><input type="checkbox" bind:checked={settings.showHudShortages} aria-describedby="hud-shortages-help" />{$t(" Mostrar faltantes de aldeanos junto al HUD", " Show villager shortages near the HUD")}</label>
+				<p id="hud-shortages-help" class="help check-help">{$t('Cuando un recurso está por debajo del mínimo del paso, muestra junto a su contador cuántos aldeanos faltan. Usa la lectura de contadores.', 'When a resource is below the step’s minimum, shows how many villagers it needs next to its counter. Uses villager counter readings.')}</p>
 			</div>
 		</div>
 	</section>
@@ -402,6 +404,9 @@
 	.checks {
 		grid-template-columns: 1fr;
 		align-content: start;
+	}
+	.check-help {
+		margin: -6px 0 0 22px;
 	}
 	.radio {
 		display: flex;

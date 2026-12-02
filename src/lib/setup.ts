@@ -20,7 +20,7 @@ export interface RosterEntry { name: string; civ: string; }
 export interface OcrLine extends Rectangle { text: string; playerText?: string; }
 export interface GameInspection {
   geometry: GameGeometry; workers: Rectangle | null; idle: Rectangle | null;
-  rows: string[]; lines: OcrLine[]; hud: boolean;
+  rows: string[]; lines: OcrLine[]; hud: boolean; readError: string | null;
 }
 export interface SetupStatus {
 

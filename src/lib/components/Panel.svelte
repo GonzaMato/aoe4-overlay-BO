@@ -25,8 +25,10 @@
 		elapsed?: number | null;
 		showClock?: boolean;
 		hotkeys?: Record<HotkeyAction, string> | null;
+		/** Mantiene visible el mínimo de recursos aunque el avance esté en espera o apagado. */
+		showResourceTarget?: boolean;
 	}
-	let { build, stepIndex, subtaskIndex=0, accent, civilizationColors=false, reading=null, trackingEnabled=false, automation, elapsed = null, showClock = true, hotkeys = null }: Props = $props();
+	let { build, stepIndex, subtaskIndex=0, accent, civilizationColors=false, reading=null, trackingEnabled=false, automation, elapsed = null, showClock = true, hotkeys = null, showResourceTarget = false }: Props = $props();
 
 	const step = $derived(build.steps[stepIndex]);
 	const task = $derived(step?activeTask(step,subtaskIndex):null);
@@ -107,7 +109,7 @@
 				{#if task?.note}
 					<div class="note">{task.note}</div>
 				{/if}
-				<AdvanceStatus rule={taskRule(step,subtaskIndex,previous??undefined)} context={context} nextKey={hotkeys?.next??'PageDown'}/>
+				<AdvanceStatus rule={taskRule(step,subtaskIndex,previous??undefined)} context={context} nextKey={hotkeys?.next??'PageDown'} showTarget={showResourceTarget}/>
 
 				<div class="villagers">
 					{#each RESOURCES as r (r)}

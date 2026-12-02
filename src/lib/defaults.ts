@@ -48,6 +48,7 @@ export function defaultSettings(): Settings {
 		opacity: 0.94,
 		accent: '#F2B33D',
 		civilizationColors: false,
+		showHudShortages: false,
 		compact: false,
 		showClock: true,
 		modes: ['1v1', 'Equipos'],
@@ -132,6 +133,7 @@ export function normalize(raw: unknown): AppData {
 	const settings: Settings = { ...base, ...(input.settings ?? {}) };
 	settings.language = normalizeLanguage(input.settings?.language);
 	settings.civilizationColors = input.settings?.civilizationColors === true;
+	settings.showHudShortages = input.settings?.showHudShortages === true;
 	settings.hotkeys = { ...base.hotkeys, ...(input.settings?.hotkeys ?? {}) };
 	for (const action of HOTKEY_ACTIONS) {
 		if (typeof settings.hotkeys[action] !== 'string') settings.hotkeys[action] = '';
